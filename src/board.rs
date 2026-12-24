@@ -312,6 +312,9 @@ impl Board {
         // A helper can be added at any time, so this holds from the start.
         let len = (free / (workers.max(1) as u64 * 2)).min(self.pace * SPAN_SECS).clamp(MIN_SPAN, MAX_SPAN);
 
+        if let Some(s) = self.help_straggler(workers) {
+            return Some(s);
+        }
         // A piece that an absent machine has is only worth downloading again
         // once nothing else is left, and only if we need the whole file.
         for loose in [false, true] {
@@ -337,6 +340,26 @@ impl Board {
             }
         }
         self.steal_local().or_else(|| self.steal_remote())
+    }
+
+    /// Take work from a connection that is far slower than the others.
+    ///
+    /// Spans are sized to take about equally long, so one that has outlasted
+    /// two rounds of the others is lagging. Left alone it would keep a gap
+    /// open that machines out of contact can only close by overlapping.
+    fn help_straggler(&mut self, workers: usize) -> Option<Span> {
+        let round = workers.max(1) as u64;
+        let (&id, &(pos, end)) = self.spans.iter().find(|(_, (p, e))| p < e)?;
+        let age = self.next_id - id;
+        let from = if age > 3 * round {
+            pos
+        } else if age > 2 * round && end - pos >= 2 * MIN_STEAL {
+            pos + (end - pos) / 2
+        } else {
+            return None;
+        };
+        self.spans.insert(id, (pos, from));
+        Some(self.open(from, end))
     }
 
     fn steal_local(&mut self) -> Option<Span> {
@@ -635,10 +658,12 @@ mod tests {
         work: Vec<Option<Span>>,
         speed: u64,
         fetched: u64,
+        /// Makes the first connection this many times slower.
+        lag: u64,
     }
     impl Sim {
         fn new(size: u64, piece: u64, slot: u8, crew: u8, speed: u64) -> Self {
-            Sim { b: Board::new(size, piece, slot, crew, true), work: vec![None; 4], speed, fetched: 0 }
+            Sim { b: Board::new(size, piece, slot, crew, true), work: vec![None; 4], speed, fetched: 0, lag: 1 }
         }
         fn tick(&mut self, rng: &mut Rng) {
             self.b.set_pace(self.speed / self.work.len() as u64);
@@ -648,7 +673,7 @@ mod tests {
                 }
                 if let Some(s) = self.work[i] {
                     let n = self.speed / self.work.len() as u64;
-                    let n = n / 2 + rng.next(n + 1);
+                    let n = (n / 2 + rng.next(n + 1)) / if i == 0 { self.lag } else { 1 };
                     let before = self.b.written_bytes();
                     if !step(&mut self.b, &s, n) {
                         self.work[i] = None;
@@ -695,6 +720,22 @@ mod tests {
             let ideal = size / ((fast + slow) * MIB);
             assert!(ticks as f64 <= ideal as f64 * 1.15 + 3.0, "{fast}/{slow}: {ticks} ticks, ideal {ideal}");
         }
+    }
+
+    #[test]
+    fn a_slow_connection_does_not_hold_up_the_merge() {
+        let mut rng = Rng(8);
+        let size = 400 * MIB;
+        let mut sims = [Sim::new(size, MIB, 0, 2, 4 * MIB), Sim::new(size, MIB, 1, 2, 4 * MIB)];
+        sims.iter_mut().for_each(|s| s.lag = 30);
+        let mut ticks = 0;
+        while !union_complete(&sims) {
+            sims.iter_mut().for_each(|s| s.tick(&mut rng));
+            ticks += 1;
+            assert!(ticks < 5000);
+        }
+        // Three of four connections work, so 50 ticks would be 67.
+        assert!(ticks <= 80, "{ticks} ticks, ideal 67");
     }
 
     #[test]

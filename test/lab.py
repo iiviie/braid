@@ -254,7 +254,7 @@ def rough(l):
 SCENARIOS = {f.__name__: f for f in (alone, apart, live, both, rough)}
 
 
-def run(name, index, args, results):
+def run(scenario, name, index, args, results):
     l = Lab(name, index, args)
     l.close()
     for n in ("home", "hotspot", "lan"):
@@ -262,7 +262,7 @@ def run(name, index, args, results):
     for b in ("origin", "lead", "helper"):
         sh("docker", "rm", "-f", "-v", l.id(b), check=False)
     try:
-        results[name] = SCENARIOS[name](l)
+        results[name] = SCENARIOS[scenario](l)
         l.log("ok, file verified")
     except Exception as e:
         l.log(f"FAILED: {e}")
@@ -283,8 +283,10 @@ def main():
     if not args.no_build:
         for target in ("machine", "origin"):
             sh("docker", "build", "-q", "-f", "test/Dockerfile", "--target", target, "-t", f"braid-lab-{target}", ".")
-    names, results = args.scenario or list(SCENARIOS), {}
-    threads = [threading.Thread(target=run, args=(n, i, args, results)) for i, n in enumerate(names)]
+    chosen, results = args.scenario or list(SCENARIOS), {}
+    # Naming a scenario more than once runs it that often.
+    names = [n + str(chosen[:i].count(n) + 1) * (n in chosen[:i]) for i, n in enumerate(chosen)]
+    threads = [threading.Thread(target=run, args=(c, n, i, args, results)) for i, (c, n) in enumerate(zip(chosen, names))]
     [t.start() for t in threads]
     [t.join() for t in threads]
 
@@ -296,7 +298,7 @@ def main():
             print(f"  {n:<8} FAILED")
             continue
         line = f"  {n:<8} {r['seconds']:6.1f} s"
-        if base and n in ("apart", "live", "both"):
+        if base and n.rstrip("0123456789") in ("apart", "live", "both"):
             line += f"   {base / r['seconds']:.2f}x as fast"
         if "merge" in r:
             line += f"   merge took {r['merge']:.1f} s"

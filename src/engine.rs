@@ -294,7 +294,7 @@ async fn housekeeping(eng: Arc<Engine>) {
                 nets = now;
             }
         }
-        if n % 6 == 0 && saving.as_ref().is_none_or(|h| h.is_finished()) {
+        if n % 2 == 0 && saving.as_ref().is_none_or(|h| h.is_finished()) {
             let e = eng.clone();
             saving = Some(tokio::task::spawn_blocking(move || e.save_all()));
         }
