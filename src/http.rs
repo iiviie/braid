@@ -50,7 +50,7 @@ pub async fn probe(c: &Client, url: &str) -> Result<Probe> {
     if !matches!(parsed.scheme(), "http" | "https") {
         bail!("only http and https links are supported");
     }
-    let r = c.get(url).header(RANGE, format!("bytes=0-{}", EDGE - 1)).send().await.map_err(plain)?;
+    let r = ask(c, url, 0, EDGE - 1).await?;
     let status = r.status();
     let page = header(r.headers(), CONTENT_TYPE).is_some_and(|t| t.starts_with("text/html"));
     if page && status.is_success() {
@@ -66,7 +66,7 @@ pub async fn probe(c: &Client, url: &str) -> Result<Probe> {
     let name = file_name(r.headers(), r.url());
     let head = limited(r, EDGE).await?;
     let tail = if size > EDGE {
-        let r = c.get(url).header(RANGE, format!("bytes={}-{}", size - EDGE, size - 1)).send().await.map_err(plain)?;
+        let r = ask(c, url, size - EDGE, size - 1).await?;
         if r.status() != StatusCode::PARTIAL_CONTENT {
             bail!("the server answered {} when asked for the end of the file", r.status());
         }
@@ -77,6 +77,22 @@ pub async fn probe(c: &Client, url: &str) -> Result<Probe> {
     let mut h = blake3::Hasher::new();
     h.update(&size.to_le_bytes()).update(&head).update(&tail);
     Ok(Probe { name, size, print: *h.finalize().as_bytes() })
+}
+
+/// Request part of a file. Tries a few times, because mobile connections often
+/// fail for a moment.
+async fn ask(c: &Client, url: &str, from: u64, to: u64) -> Result<reqwest::Response> {
+    let mut tries = 1;
+    loop {
+        match c.get(url).header(RANGE, format!("bytes={from}-{to}")).send().await {
+            Ok(r) => return Ok(r),
+            Err(_) if tries < 3 => {
+                tokio::time::sleep(Duration::from_secs(tries)).await;
+                tries += 1;
+            }
+            Err(e) => return Err(plain(e)),
+        }
+    }
 }
 
 async fn limited(mut r: reqwest::Response, max: u64) -> Result<Vec<u8>> {
@@ -148,6 +164,27 @@ fn disposition(v: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn adding_a_link_survives_a_brief_outage() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        crate::use_ring();
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/a.bin", l.local_addr().unwrap());
+        tokio::spawn(async move {
+            for n in 0.. {
+                let (mut s, _) = l.accept().await.unwrap();
+                if n < 2 {
+                    continue; // hang up without an answer
+                }
+                let _ = s.read(&mut [0; 2048]).await;
+                let head = "HTTP/1.1 206 Partial Content\r\ncontent-range: bytes 0-4/5\r\ncontent-length: 5\r\n\r\nhello";
+                s.write_all(head.as_bytes()).await.unwrap();
+            }
+        });
+        let p = probe(&client(None).unwrap(), &url).await.unwrap();
+        assert_eq!((p.size, p.name.as_str()), (5, "a.bin"));
+    }
 
     #[test]
     fn reads_names_from_headers() {

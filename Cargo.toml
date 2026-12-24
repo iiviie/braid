@@ -1,6 +1,6 @@
 [package]
 name = "braid"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Download one file over several machines' internet connections, then merge it over the local network"
 license = "MIT"

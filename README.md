@@ -69,9 +69,20 @@ With no network in the way, on an M1 Pro, braid downloads at 500 to 950 MB/s and
 copies between machines at about 600 MB/s. A gigabit cable carries about 120 MB/s,
 so your network is the limit.
 
-When the parts are merged at the end, add the time to copy the helper's share. For
-40 GB, that is about 6 minutes over a gigabit cable and can be much longer over
-Wi-Fi.
+### Copying over Wi-Fi can cancel out the gain
+
+When the parts are merged at the end, add the time to copy the helper's share.
+**This only saves time if copying between the machines is faster than the main
+PC's internet connection.**
+
+Wi-Fi often is not, because everything travels twice: from the helper to the
+router, then from the router to the main PC. Between a Windows 11 laptop and a
+MacBook on the same 5 GHz network, braid copied at 88 to 102 Mbps, and a plain copy
+without braid reached 95 to 113 Mbps. For 40 GB, that is almost an hour, compared
+with about 6 minutes over a gigabit cable.
+
+So connect the machines by cable, or connect the phone to the main PC by USB, which
+needs no copying at all.
 
 ## Good to know
 
