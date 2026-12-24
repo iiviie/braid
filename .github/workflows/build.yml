@@ -30,6 +30,15 @@ jobs:
       - run: cargo build --release --locked
       - run: mkdir out && cp target/release/${{ matrix.file }} out/${{ matrix.name }}
         shell: bash
+      - name: Start the finished program
+        run: |
+          ./out/${{ matrix.name }} --no-open --dir smoke/files --data smoke/state &
+          for i in $(seq 1 20); do
+            curl -sf http://127.0.0.1:7717/api/state && exit 0
+            sleep 0.5
+          done
+          exit 1
+        shell: bash
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.name }}

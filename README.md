@@ -52,7 +52,26 @@ connection at the same time can send its parts while it downloads.
 
 ## How fast is it?
 
-RESULTS
+The table shows simulated machines, each with its own 20 Mbps internet line and
+no contact except where noted. Every file was compared with the original.
+
+| Setup | 120 MB file | 360 MB file |
+|---|---|---|
+| One computer, one connection | 51 s | 152 s |
+| Two computers, merged at the end | 30–33 s (1.6–1.7x) | 80 s (1.9x) |
+| Two computers, on the same local network throughout | 27 s (1.9x) | 77 s (2.0x) |
+| One computer using both connections | 26 s (2.0x) | not measured |
+
+Switching networks and closing the last gaps costs a few seconds whatever the
+size of the file, so it matters less for larger files.
+
+With no network in the way, on an M1 Pro, braid downloads at 500 to 950 MB/s and
+copies between machines at about 600 MB/s. A gigabit cable carries about 120 MB/s,
+so your network is the limit.
+
+When the parts are merged at the end, add the time to copy the helper's share. For
+40 GB, that is about 6 minutes over a gigabit cable and can be much longer over
+Wi-Fi.
 
 ## Good to know
 
