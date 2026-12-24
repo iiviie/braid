@@ -14,8 +14,10 @@ blake3 = "1"
 bytes = "1"
 chacha20poly1305 = "0.10"
 clap = { version = "4", features = ["derive"] }
+fs4 = "1.1.1"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 getrandom = "0.4"
+if-addrs = "0.16.0"
 percent-encoding = "2"
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "stream", "system-proxy"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
@@ -35,3 +37,6 @@ opt-level = 3
 lto = "thin"
 codegen-units = 1
 strip = true
+
+[dev-dependencies]
+tempfile = "3.27.0"
