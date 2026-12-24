@@ -34,6 +34,11 @@ When a worker runs out of free pieces it takes the back half of the largest
 active span, and the previous owner stops early. That keeps every connection
 busy until the end.
 
+A span is sized to take a connection about 8 seconds. Machines that are apart
+overlap if either leaves gaps, so unfinished spans must stay close together. For
+the same reason, a connection that falls far behind the others has its span taken
+over, as does one that has been silent for 2 seconds.
+
 ## File identity
 
 Two machines can hold different URLs for the same file, because many hosts issue
@@ -56,11 +61,23 @@ Machines in a crew announce themselves by UDP on the local network. On contact:
    connections, with requests queued ahead so the link never idles.
 4. Every received piece is checked against its hash before it counts.
 
+A machine drops a piece it is still downloading if the other side already has it,
+because copying is faster.
+
 If they meet before the download is finished, both keep downloading and announce
-the spans they are working on, so they do not fetch the same piece twice.
+the spans they are working on, so they do not fetch the same piece twice. The one
+exception is the very end. When only pieces claimed by a helper are left, the lead
+downloads those too instead of idling, and uses whichever copy arrives first.
 
 Control messages are encrypted. Piece contents are sent in the clear, and
 verified against a hash that arrived in an encrypted message.
+
+## Changing networks
+
+Connections do not always fail when a network goes away. They can hang until a
+timeout, and meanwhile the machine would claim to be working on those pieces.
+braid watches the list of network connections and starts over with fresh ones as
+soon as an address disappears.
 
 ## Disk
 

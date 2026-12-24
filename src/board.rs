@@ -53,6 +53,8 @@ pub struct Board {
     spans: BTreeMap<u64, (u64, u64)>,
     /// Spans whose connection has gone quiet.
     stalled: HashSet<u64>,
+    /// Spans that repeat work another machine has claimed. See `race`.
+    racing: HashSet<u64>,
     pulling: Vec<bool>,
     peers: HashMap<u8, PeerView>,
     have_count: usize,
@@ -89,6 +91,7 @@ impl Board {
             free: BTreeMap::new(),
             spans: BTreeMap::new(),
             stalled: HashSet::new(),
+            racing: HashSet::new(),
             pulling: vec![false; n],
             peers: HashMap::new(),
             have_count: 0,
@@ -142,9 +145,9 @@ impl Board {
     pub fn set_want_full(&mut self, v: bool) {
         self.want_full = v;
     }
-    /// Ranges being downloaded, leaving out those that have stalled.
+    /// Ranges this machine claims, leaving out those that have stalled.
     pub fn spans(&self) -> Vec<(u64, u64)> {
-        let live = |(id, _): &(&u64, _)| !self.stalled.contains(id);
+        let live = |(id, _): &(&u64, _)| !self.stalled.contains(id) && !self.racing.contains(id);
         self.spans.iter().filter(live).map(|(_, &s)| s).filter(|(p, e)| p < e).collect()
     }
 
@@ -339,7 +342,10 @@ impl Board {
                 }
             }
         }
-        self.steal_local().or_else(|| self.steal_remote())
+        self.steal_local(false)
+            .or_else(|| self.steal_remote())
+            .or_else(|| self.race())
+            .or_else(|| self.steal_local(true))
     }
 
     /// Take work from a connection that is far slower than the others.
@@ -358,23 +364,53 @@ impl Board {
         } else {
             return None;
         };
-        self.spans.insert(id, (pos, from));
-        Some(self.open(from, end))
+        Some(self.split(id, from))
     }
 
-    fn steal_local(&mut self) -> Option<Span> {
-        let stuck = self.stalled.iter().find_map(|id| self.spans.get(id).filter(|(p, e)| p < e).map(|&(p, e)| (*id, p, e)));
-        if let Some((id, pos, end)) = stuck {
-            self.spans.insert(id, (pos, pos));
-            return Some(self.open(pos, end));
+    /// Give the part of a span after `from` to a new connection.
+    fn split(&mut self, id: u64, from: u64) -> Span {
+        let (pos, end) = self.spans[&id];
+        self.spans.insert(id, (pos, from));
+        let s = self.open(from, end);
+        if self.racing.contains(&id) {
+            self.racing.insert(s.id);
         }
-        let (&id, &(pos, end)) = self.spans.iter().max_by_key(|(_, (p, e))| e.saturating_sub(*p))?;
-        if end.saturating_sub(pos) < 2 * MIN_STEAL {
+        s
+    }
+
+    /// Download a piece that a connected machine is still working on.
+    ///
+    /// This happens only when nothing else is left, so the choice is between
+    /// this and idling. Whichever copy arrives first is used. The other
+    /// machine is not told, so it carries on. Helpers do not do this, since
+    /// it would spend their data on pieces they do not need.
+    fn race(&mut self) -> Option<Span> {
+        if !self.want_full {
             return None;
         }
-        let mid = pos + (end - pos) / 2;
-        self.spans.insert(id, (pos, mid));
-        Some(self.open(mid, end))
+        let open = |s: u64| {
+            let p = (s / self.piece) as usize;
+            !self.pulling[p] && !self.live_peer_has(p)
+        };
+        let (&s, &e) = self.free.iter().find(|(s, _)| open(**s))?;
+        let stop = self.piece_range((s / self.piece) as usize).1;
+        let span = self.open(s, e.min(stop));
+        self.racing.insert(span.id);
+        Some(span)
+    }
+
+    /// Take over a stalled span, or the back half of the largest one. Looks
+    /// only at spans that are racing or only at those that are not.
+    fn steal_local(&mut self, racing: bool) -> Option<Span> {
+        let spans = || self.spans.iter().filter(|(id, (p, e))| p < e && self.racing.contains(id) == racing);
+        if let Some((&id, &(pos, _))) = spans().find(|(id, _)| self.stalled.contains(id)) {
+            return Some(self.split(id, pos));
+        }
+        let (&id, &(pos, end)) = spans().max_by_key(|(_, (p, e))| e - p)?;
+        if end - pos < 2 * MIN_STEAL {
+            return None;
+        }
+        Some(self.split(id, pos + (end - pos) / 2))
     }
 
     /// Take the back half of a connected machine's largest span. It learns
@@ -443,6 +479,7 @@ impl Board {
     /// Finish with a span. Bytes it did not reach become free again.
     pub fn close(&mut self, id: u64) {
         self.stalled.remove(&id);
+        self.racing.remove(&id);
         if let Some((pos, end)) = self.spans.remove(&id) {
             self.give_back(pos, end);
         }
@@ -532,7 +569,7 @@ impl Board {
     /// at the point where the other began, and ties go to the lower slot.
     pub fn peer_spans(&mut self, slot: u8, theirs: Vec<(u64, u64)>) {
         let ids: Vec<u64> = self.spans.keys().copied().collect();
-        for id in ids {
+        for id in ids.into_iter().filter(|id| !self.racing.contains(id)).collect::<Vec<_>>() {
             let (pos, end) = self.spans[&id];
             let mut stop = end;
             for &(rp, re) in &theirs {
@@ -621,7 +658,7 @@ mod tests {
                 assert!(!b.have[p], "piece {p} is complete but also free");
             }
         }
-        let mut claims: Vec<(u64, u64)> = b.spans();
+        let mut claims: Vec<(u64, u64)> = b.spans.values().copied().filter(|(p, e)| p < e).collect();
         claims.extend(b.free.iter().map(|(&s, &e)| (s, e)));
         claims.sort();
         for w in claims.windows(2) {
@@ -858,6 +895,29 @@ mod tests {
         let mut b = Board::new(4 * MIB, MIB, 0, 2, true);
         b.complete_piece(2, h(2), 0);
         assert_eq!(b.peer_has(1, &[(2, h(3))]), Err(2));
+    }
+
+    #[test]
+    fn the_last_claimed_pieces_are_raced() {
+        let claimed = vec![(0, MIB), (MIB + 500, 2 * MIB)];
+        let mut lead = Board::new(2 * MIB, MIB, 0, 2, true);
+        lead.peer_joined(1);
+        lead.peer_spans(1, claimed.clone());
+        let (a, b) = (lead.pick(8).unwrap(), lead.pick(8).unwrap());
+        assert_eq!([(a.pos, a.end), (b.pos, b.end)], [(0, MIB), (MIB, 2 * MIB)]);
+        assert!(lead.spans().is_empty(), "the helper must not be told to stop");
+        lead.peer_spans(1, claimed.clone());
+        assert!(lead.span_open(a.id), "nor should the lead");
+        lead.peer_has(1, &[(0, h(0))]).unwrap();
+        assert!(!lead.span_open(a.id), "copying is faster now");
+        lead.close(a.id);
+        assert_eq!(lead.pull(1), Some(0));
+        check(&lead);
+
+        let mut helper = Board::new(2 * MIB, MIB, 1, 2, false);
+        helper.peer_joined(0);
+        helper.peer_spans(0, claimed);
+        assert!(helper.pick(8).is_none());
     }
 
     #[test]
