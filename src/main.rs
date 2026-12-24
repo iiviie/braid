@@ -1,3 +1,4 @@
-fn main() {
-    println!("Hello, world!");
-}
+#![allow(dead_code)]
+mod board;
+
+fn main() {}
