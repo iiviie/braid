@@ -1,0 +1,480 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>braid</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><path d='M3 1c0 5 10 5 10 9s-5 4-5 5' fill='none' stroke='%23257de0' stroke-width='2.5'/><path d='M13 1c0 5-10 5-10 9s5 4 5 5' fill='none' stroke='%23f47230' stroke-width='2.5'/></svg>">
+<style>
+:root {
+  color-scheme: light;
+  --chrome: #e9eef4; --chrome-2: #dbe3ec; --surface: #ffffff; --stripe: #f5f8fb; --select: #cfe2f8;
+  --line: #c4ced9; --line-soft: #e3e9ef; --text: #191919; --text-2: #55606b; --track: #dfe6ed;
+  --accent: #1f6cc5; --on-accent: #ffffff; --bad: #b3261e; --good: #00701a;
+  --m0: #257de0; --m1: #f47230; --m2: #00b894; --m3: #f2a600; --m4: #ee7fac; --m5: #008a17; --m6: #6a4ce2; --m7: #ec4647;
+  --net: #6a4ce2; --lan: #008a17;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --chrome: #22272d; --chrome-2: #2b3138; --surface: #191919; --stripe: #1f2124; --select: #24405f;
+    --line: #3b434c; --line-soft: #2a2f35; --text: #efefef; --text-2: #a3abb3; --track: #333a42;
+    --accent: #338ced; --on-accent: #07121f; --bad: #ff8a80; --good: #4cc764;
+    --m0: #338ced; --m1: #e76624; --m2: #00a888; --m3: #d28e05; --m4: #e24d8b; --m5: #0aac23; --m6: #9887ef; --m7: #eb6263;
+    --net: #9887ef; --lan: #0aac23;
+  }
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body { display: flex; flex-direction: column; background: var(--chrome); color: var(--text);
+  font: 13px/1.35 system-ui, "Segoe UI", sans-serif; font-variant-numeric: tabular-nums; }
+button, input, textarea { font: inherit; color: inherit; }
+button { background: var(--surface); border: 1px solid var(--line); border-radius: 4px; padding: 4px 11px; cursor: pointer; white-space: nowrap; }
+button:hover:not(:disabled) { background: var(--select); }
+button:disabled { opacity: .45; cursor: default; }
+button.main { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
+button.main:hover:not(:disabled) { background: var(--accent); filter: brightness(1.1); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+input[type=text], input[type=number], textarea { background: var(--surface); border: 1px solid var(--line); border-radius: 4px; padding: 5px 8px; width: 100%; }
+svg.i { width: 15px; height: 15px; vertical-align: -3px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+
+#bar { display: flex; align-items: center; gap: 6px; padding: 7px 10px; flex-wrap: wrap; }
+#bar .gap { width: 1px; height: 22px; background: var(--line); margin: 0 4px; }
+#speed { margin-left: auto; display: flex; align-items: center; gap: 12px; position: relative; }
+#speed canvas { width: 230px; height: 40px; background: var(--surface); border: 1px solid var(--line); border-radius: 3px; display: block; }
+.fig { line-height: 1.2; min-width: 92px; }
+.fig b { display: block; font-size: 15px; font-weight: 600; }
+.fig span { color: var(--text-2); font-size: 11.5px; }
+.key { display: inline-block; width: 10px; height: 3px; border-radius: 2px; margin-right: 5px; vertical-align: 3px; }
+#tip { position: absolute; top: 46px; right: 0; background: var(--surface); border: 1px solid var(--line); border-radius: 4px; padding: 5px 9px; z-index: 5; pointer-events: none; white-space: nowrap; box-shadow: 0 3px 10px #0003; }
+
+nav { display: flex; gap: 2px; padding: 0 10px; border-bottom: 1px solid var(--line); }
+nav button { border-radius: 5px 5px 0 0; border-bottom: 0; background: var(--chrome-2); padding: 5px 16px; margin-bottom: -1px; }
+nav button[aria-selected=true] { background: var(--surface); font-weight: 600; }
+main { flex: 1; min-height: 0; background: var(--surface); overflow: auto; }
+
+table { border-collapse: collapse; width: 100%; }
+th { position: sticky; top: 0; background: var(--chrome); text-align: left; font-weight: 500; color: var(--text-2); z-index: 1; }
+th, td { padding: 5px 10px; border-right: 1px solid var(--line-soft); white-space: nowrap; }
+th { border-bottom: 1px solid var(--line); }
+#list tbody tr:nth-child(even) { background: var(--stripe); }
+#list tbody tr { cursor: default; }
+#list tbody tr[aria-selected=true] { background: var(--select); }
+.r { text-align: right; }
+td.name { max-width: 340px; overflow: hidden; text-overflow: ellipsis; }
+td.status { max-width: 300px; overflow: hidden; text-overflow: ellipsis; }
+.bad { color: var(--bad); } .good { color: var(--good); } .dim { color: var(--text-2); }
+.prog { position: relative; height: 17px; min-width: 150px; background: var(--track); border-radius: 3px; overflow: hidden; display: flex; }
+.prog i { display: block; height: 100%; }
+.prog span { position: absolute; inset: 0; text-align: center; font-size: 11.5px; line-height: 17px; font-weight: 600; color: var(--text); text-shadow: 0 0 3px var(--surface), 0 0 3px var(--surface), 0 0 2px var(--surface); }
+#empty { text-align: center; padding: 70px 20px; color: var(--text-2); }
+#empty h2 { color: var(--text); font-size: 17px; font-weight: 600; margin: 0 0 6px; }
+#empty p { margin: 0 auto 16px; max-width: 460px; }
+
+#detail { border-top: 1px solid var(--line); background: var(--chrome); padding: 10px 12px 12px; }
+#detail h3 { font-size: 13px; font-weight: 600; margin: 0 0 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#map { width: 100%; height: 26px; display: block; border-radius: 3px; background: var(--track); }
+#who { margin-top: 9px; width: auto; }
+#who td, #who th { border: 0; padding: 2px 22px 2px 0; position: static; background: none; }
+.sw { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 7px; vertical-align: -1px; }
+#meet { display: flex; gap: 6px; margin-top: 8px; align-items: center; flex-wrap: wrap; }
+#meet input { width: 190px; }
+footer { border-top: 1px solid var(--line); padding: 4px 12px; color: var(--text-2); font-size: 12px; display: flex; gap: 18px; }
+
+.pane { padding: 18px 20px; max-width: 620px; }
+.pane label, dialog label { display: block; margin: 0 0 14px; }
+.pane label > span, dialog label > span { display: block; margin-bottom: 4px; font-weight: 500; }
+.hint { color: var(--text-2); font-weight: 400; margin: 3px 0 0; }
+.check { display: flex !important; gap: 8px; align-items: center; margin-bottom: 6px !important; }
+dialog { border: 1px solid var(--line); border-radius: 8px; background: var(--chrome); color: var(--text); padding: 18px 20px; width: min(560px, 94vw); box-shadow: 0 12px 40px #0005; }
+dialog::backdrop { background: #0006; }
+dialog h2 { margin: 0 0 12px; font-size: 16px; }
+dialog p { margin: 0 0 12px; }
+dialog .row { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+textarea { resize: vertical; min-height: 92px; font-family: ui-monospace, Consolas, monospace; font-size: 12px; overflow-wrap: anywhere; }
+.ticket { display: flex; gap: 8px; margin-bottom: 8px; align-items: center; }
+.ticket input { font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
+.msg { color: var(--bad); margin: 8px 0 0; white-space: pre-line; overflow-wrap: anywhere; }
+[hidden] { display: none !important; }
+@media (max-width: 760px) { .opt { display: none; } #speed canvas { width: 130px; } td.name { max-width: 170px; } }
+</style>
+</head>
+<body>
+<div id="bar">
+  <button class="main" id="b-add"><svg class="i" viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></svg> Add links</button>
+  <div class="gap"></div>
+  <button id="b-resume" title="Start or resume the selected download"><svg class="i" viewBox="0 0 16 16"><path d="M5 3l8 5-8 5z"/></svg> Start</button>
+  <button id="b-pause" title="Pause the selected download"><svg class="i" viewBox="0 0 16 16"><path d="M5.5 3v10M10.5 3v10"/></svg> Pause</button>
+  <button id="b-help" title="Let another machine download part of this file"><svg class="i" viewBox="0 0 16 16"><path d="M3 2c0 5 10 5 10 12M13 2C13 7 3 7 3 14"/></svg> Add helper</button>
+  <div class="gap"></div>
+  <button id="b-show">Show file</button>
+  <button id="b-remove">Remove</button>
+  <div id="speed">
+    <div class="fig"><b id="f-net">0 B/s</b><span><i class="key" style="background:var(--net)"></i>Internet</span></div>
+    <div class="fig"><b id="f-lan">0 B/s</b><span><i class="key" style="background:var(--lan)"></i>Local network</span></div>
+    <canvas id="graph" role="img" aria-label="Speed over the last two minutes"></canvas>
+    <div id="tip" hidden></div>
+  </div>
+</div>
+<nav role="tablist">
+  <button role="tab" aria-selected="true" data-tab="downloads">Downloads</button>
+  <button role="tab" aria-selected="false" data-tab="settings">Settings</button>
+</nav>
+<main>
+  <section id="downloads">
+    <table id="list" hidden>
+      <thead><tr><th>Name</th><th class="r">Size</th><th class="opt">Host</th><th class="r opt">Connections</th><th>Status</th><th class="r">Speed</th><th class="r opt">Time left</th><th class="r opt">On this machine</th><th>Progress</th></tr></thead>
+      <tbody></tbody>
+    </table>
+    <div id="empty">
+      <h2>No downloads yet</h2>
+      <p>Paste a direct link to start a download here. To help another machine with its download, paste the ticket it gave you.</p>
+      <button class="main" id="b-add2">Add links</button>
+    </div>
+  </section>
+  <section id="settings" class="pane" hidden>
+    <form id="f-settings">
+      <label><span>Name of this machine</span><input type="text" name="name" maxlength="40" required></label>
+      <label><span>Download folder</span><input type="text" name="dir" required></label>
+      <label><span>Connections per download</span><input type="number" name="connections" min="1" max="32" required><p class="hint">More can be faster, but some sites block visitors who open too many.</p></label>
+      <label><span>Speed limit in Mbps</span><input type="number" name="limit" min="0" step="any"><p class="hint">0 means no limit. This applies to the internet only, never to copying between machines.</p></label>
+      <div><span style="font-weight:500">Download through</span><p class="hint" style="margin-bottom:8px">Tick two connections, such as Wi-Fi and a phone plugged in by USB, to use both at once on this machine. With none ticked, the system decides.</p><div id="nets"></div></div>
+      <p class="msg" id="s-msg"></p>
+      <button class="main">Save settings</button> <span class="good" id="s-ok" role="status"></span>
+    </form>
+  </section>
+</main>
+<section id="detail" hidden>
+  <h3 id="d-name"></h3>
+  <canvas id="map" role="img" aria-label="Which machine downloaded each part of the file"></canvas>
+  <table id="who"><thead><tr><th>Downloaded by</th><th class="r">Amount</th><th>Connection</th></tr></thead><tbody></tbody></table>
+  <form id="meet" hidden>
+    <span class="dim" id="m-text"></span>
+    <input type="text" id="m-addr" placeholder="Address, like 192.168.1.20" aria-label="Address of the other machine">
+    <button>Connect</button><span class="bad" id="m-msg"></span>
+  </form>
+</section>
+<footer><span id="s-count"></span><span id="s-limit"></span><span id="s-dir" style="margin-left:auto"></span></footer>
+
+<dialog id="d-add"><form method="dialog">
+  <h2>Add links</h2>
+  <label><span>Links or a ticket</span><textarea id="a-text" placeholder="https://…  or  braid1:…" spellcheck="false"></textarea><p class="hint">Use direct links to files, one per line. To help another machine, paste its ticket.</p></label>
+  <label id="a-own" hidden><span>Your own link to the same file (optional)</span><input type="text" id="a-link" spellcheck="false"><p class="hint">Only needed if the site gives every visitor a different link.</p></label>
+  <p class="msg" id="a-msg"></p>
+  <div class="row"><button type="button" data-close>Cancel</button><button class="main" id="a-go">Add</button></div>
+</form></dialog>
+
+<dialog id="d-help"><form method="dialog">
+  <h2>Add a helper</h2>
+  <p>The helper downloads from the end of the file while this machine works from the start. It can be on a completely different network. Once both are on the same one, the parts are merged automatically.</p>
+  <label><span>How many machines will help?</span><input type="number" id="h-n" min="1" max="15" value="1" style="width:90px"></label>
+  <div id="h-list"></div>
+  <p class="hint">On the helper, open braid, choose Add links and paste the ticket. Each helper needs its own. Treat a ticket like a password: it contains the download link.</p>
+  <p class="msg" id="h-msg"></p>
+  <div class="row"><button class="main">Done</button></div>
+</form></dialog>
+
+<dialog id="d-remove"><form method="dialog">
+  <h2>Remove this download?</h2>
+  <p id="r-text"></p>
+  <label class="check" id="r-opt"><input type="checkbox" id="r-del"> Also delete the unfinished file from this machine</label>
+  <p class="msg" id="r-msg"></p>
+  <div class="row"><button type="button" data-close>Cancel</button><button class="main" id="r-go">Remove</button></div>
+</form></dialog>
+
+<script>
+"use strict";
+const $ = s => document.querySelector(s);
+const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+let state = { jobs: [], settings: {} }, picked = null, history_ = [], hoverX = null;
+
+function size(n) {
+  const u = ["B", "KB", "MB", "GB", "TB"];
+  let i = 0;
+  while (n >= 999.5 && i < 4) { n /= 1000; i++; }
+  return (i === 0 ? Math.round(n) : n.toFixed(n < 10 ? 2 : n < 100 ? 1 : 0)) + " " + u[i];
+}
+const speed = n => size(n) + "/s";
+function time(s) {
+  if (!isFinite(s)) return "–";
+  s = Math.ceil(s);
+  const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60);
+  return h ? `${h} h ${m} min` : m ? `${m} min ${s % 60} s` : `${s} s`;
+}
+async function api(path, body) {
+  const r = await fetch("/api/" + path, body === undefined ? {} : {
+    method: "POST", headers: { "content-type": "application/json", "x-braid": "1" }, body: JSON.stringify(body) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || "Something went wrong (" + r.status + ")");
+  return j;
+}
+const say = e => { const m = e.message || String(e); return m[0].toUpperCase() + m.slice(1) + (/[.?!]$/.test(m) ? "" : "."); };
+const job = () => state.jobs.find(j => j.id === picked);
+const color = slot => slot < 8 ? `var(--m${slot})` : "var(--text-2)";
+const who = (j, slot) => slot === j.slot ? "This machine" : (j.peers.find(p => p.slot === slot) || {}).name || (slot === 0 ? "Main machine" : "Helper " + slot);
+
+function status(j) {
+  if (j.done) return ["Finished", "good"];
+  if (j.delivered) return ["Sent to the main machine", "good"];
+  if (j.error) return [j.error, "bad"];
+  if (j.paused || !j.running) return [j.lanIn ? "Paused, still copying from " + j.peers[0]?.name : "Paused", "dim"];
+  if (j.lanOut > 0) return [(j.connections ? "Downloading and sending" : "Sending to " + (j.peers[0]?.name || "the main machine")), ""];
+  if (j.lanIn > 0) return [(j.connections ? "Downloading and copying" : "Copying from " + (j.peers[0]?.name || "a helper")), ""];
+  if (j.connections) return [j.slot ? "Downloading as a helper" : "Downloading", ""];
+  if (j.waiting) return ["Waiting for the main machine to finish", "dim"];
+  return ["Connecting", "dim"];
+}
+
+function cell(tr, i, text, cls) {
+  const td = tr.children[i];
+  if (td.textContent !== text) td.textContent = text;
+  if (cls !== undefined && td.className !== cls) td.className = cls;
+}
+function draw() {
+  const list = state.jobs, body = $("#list tbody");
+  if (picked && !job()) picked = null;
+  if (!picked && list.length) picked = list[0].id;
+  $("#list").hidden = !list.length;
+  $("#empty").hidden = !!list.length;
+  for (const tr of [...body.children]) if (!list.some(j => j.id === tr.dataset.id)) tr.remove();
+  for (const j of list) {
+    let tr = body.querySelector(`[data-id="${j.id}"]`);
+    if (!tr) {
+      tr = document.createElement("tr");
+      tr.dataset.id = j.id;
+      tr.tabIndex = 0;
+      for (let i = 0; i < 9; i++) tr.append(document.createElement("td"));
+      tr.children[8].innerHTML = '<div class="prog"></div>';
+      tr.onclick = tr.onfocus = () => { picked = j.id; draw(); };
+      tr.ondblclick = () => act("show");
+      body.append(tr);
+    }
+    tr.setAttribute("aria-selected", j.id === picked);
+    const [text, cls] = status(j), rate = j.net + j.lanIn;
+    cell(tr, 0, j.name, "name"); tr.children[0].title = j.name;
+    cell(tr, 1, size(j.size), "r");
+    cell(tr, 2, j.host || "", "opt");
+    cell(tr, 3, j.connections ? String(j.connections) : "", "r opt");
+    cell(tr, 4, text, "status " + cls); tr.children[4].title = text;
+    cell(tr, 5, rate ? speed(rate) : "", "r");
+    cell(tr, 6, !j.done && j.wantFull && rate && j.running ? time((j.size - j.written) / rate) : "", "r opt");
+    cell(tr, 7, size(j.written), "r opt");
+    bar(tr.children[8].firstChild, j);
+  }
+  detail();
+  const j = job();
+  $("#b-resume").disabled = !j || j.done || j.running;
+  $("#b-pause").disabled = !j || j.done || !j.running;
+  $("#b-help").disabled = !j || j.slot !== 0 || j.done;
+  $("#b-show").disabled = $("#b-remove").disabled = !j;
+  const active = list.filter(j => j.running && !j.done).length;
+  $("#s-count").textContent = `${list.length} download${list.length === 1 ? "" : "s"}, ${active} active`;
+  const s = state.settings;
+  $("#s-limit").textContent = s.limit ? `Limited to ${+(s.limit * 8 / 1e6).toFixed(1)} Mbps` : "No speed limit";
+  $("#s-dir").textContent = s.dir || "";
+}
+function bar(el, j) {
+  const want = j.shares.map(([slot, n]) => slot + ":" + (n / j.size * 100).toFixed(1)).join() + (j.written / j.size).toFixed(3);
+  if (el.dataset.v === want) return;
+  el.dataset.v = want;
+  el.replaceChildren(...j.shares.map(([slot, n]) => {
+    const i = document.createElement("i");
+    i.style.cssText = `width:${n / j.size * 100}%;background:${color(slot)}`;
+    return i;
+  }));
+  const t = document.createElement("span"), pc = j.written / j.size * 100;
+  t.textContent = (pc >= 100 ? 100 : Math.floor(pc * 10) / 10) + "%";
+  el.append(t);
+}
+function detail() {
+  const j = job();
+  $("#detail").hidden = !j || !$("#settings").hidden;
+  if (!j || $("#detail").hidden) return;
+  $("#d-name").textContent = j.name;
+  const c = $("#map"), w = c.clientWidth, h = c.clientHeight, dpr = devicePixelRatio || 1;
+  if (c.width !== Math.round(w * dpr) || c.height !== Math.round(h * dpr)) { c.width = w * dpr; c.height = h * dpr; }
+  const g = c.getContext("2d");
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, w, h);
+  const n = j.map.length, paint = {};
+  for (let i = 0; i < n; i++) {
+    const k = j.map[i];
+    if (k === ".") continue;
+    paint[k] ??= k === "*" ? css("--text-2") : css(+k < 8 ? "--m" + k : "--text-2");
+    g.fillStyle = paint[k];
+    const x = Math.floor(i * w / n), e = Math.floor((i + 1) * w / n);
+    if (k === "*") g.fillRect(x, h / 2 - 2, Math.max(1, e - x), 4); else g.fillRect(x, 0, Math.max(1, e - x), h);
+  }
+  const rows = new Map();
+  if (j.slot === 0 || j.shares.some(s => s[0] === j.slot)) rows.set(j.slot, 0);
+  for (const [s, b] of j.shares) rows.set(s, b);
+  for (const p of j.peers) if (!rows.has(p.slot)) rows.set(p.slot, 0);
+  for (let s = 0; s < j.crew; s++) if (!rows.has(s)) rows.set(s, 0);
+  $("#who tbody").replaceChildren(...[...rows].sort((a, b) => a[0] - b[0]).map(([slot, b]) => {
+    const tr = document.createElement("tr"), p = j.peers.find(p => p.slot === slot);
+    const cells = [document.createElement("td"), document.createElement("td"), document.createElement("td")];
+    const sw = document.createElement("i");
+    sw.className = "sw"; sw.style.background = color(slot);
+    cells[0].append(sw, who(j, slot));
+    cells[1].className = "r"; cells[1].textContent = b ? size(b) : p?.have ? size(p.have) + " there" : slot === j.slot ? size(0) : "–";
+    cells[2].textContent = slot === j.slot ? "" : p ? "Connected at " + p.addr : j.done || j.delivered ? "" : "Not on this network yet";
+    cells[2].className = p ? "good" : "dim";
+    tr.append(...cells);
+    return tr;
+  }));
+  const apart = j.crew > 1 && !j.peers.length && !j.done && !j.delivered;
+  $("#meet").hidden = !apart;
+  if (apart) $("#m-text").textContent = "Machines on the same network connect by themselves. If they do not:";
+}
+
+function graph() {
+  const c = $("#graph"), w = c.clientWidth, h = c.clientHeight, dpr = devicePixelRatio || 1;
+  c.width = w * dpr; c.height = h * dpr;
+  const g = c.getContext("2d");
+  g.scale(dpr, dpr);
+  const N = 240, top = Math.max(1e5, ...history_.map(p => Math.max(p.net, p.lan))) * 1.1;
+  const X = i => w - (history_.length - 1 - i) * w / (N - 1), Y = v => h - 3 - v / top * (h - 6);
+  for (const k of ["lan", "net"]) {
+    g.beginPath();
+    history_.forEach((p, i) => i ? g.lineTo(X(i), Y(p[k])) : g.moveTo(X(i), Y(p[k])));
+    g.strokeStyle = css("--" + k); g.lineWidth = 2; g.lineJoin = "round"; g.stroke();
+  }
+  const tip = $("#tip");
+  tip.hidden = hoverX === null || !history_.length;
+  if (!tip.hidden) {
+    const i = Math.max(0, Math.min(history_.length - 1, Math.round(history_.length - 1 - (w - hoverX) / w * (N - 1))));
+    g.beginPath(); g.moveTo(X(i), 0); g.lineTo(X(i), h); g.strokeStyle = css("--text-2"); g.lineWidth = 1; g.stroke();
+    const ago = Math.round((history_.length - 1 - i) / 2);
+    tip.textContent = `${ago ? ago + " s ago" : "Now"}: internet ${speed(history_[i].net)}, local ${speed(history_[i].lan)}`;
+  }
+}
+$("#graph").onmousemove = e => { hoverX = e.offsetX; graph(); };
+$("#graph").onmouseleave = () => { hoverX = null; graph(); };
+
+let down = false;
+async function poll() {
+  try {
+    state = await api("state");
+    down = false;
+    const sum = k => state.jobs.reduce((a, j) => a + j[k], 0);
+    const net = sum("net"), lan = sum("lanIn") + sum("lanOut");
+    history_.push({ net, lan });
+    if (history_.length > 240) history_.shift();
+    $("#f-net").textContent = speed(net);
+    $("#f-lan").textContent = speed(lan);
+    draw(); graph();
+  } catch {
+    if (!down) $("#s-count").textContent = "braid is not running. Start it again to continue.";
+    down = true;
+  }
+  setTimeout(poll, document.hidden ? 3000 : 500);
+}
+
+async function act(what, args = {}) {
+  const j = job();
+  if (!j) return;
+  await api(`jobs/${j.id}/${what}`, args);
+  state = await api("state");
+  draw();
+}
+$("#b-resume").onclick = () => act("resume");
+$("#b-pause").onclick = () => act("pause");
+$("#b-show").onclick = () => act("show");
+document.querySelectorAll("[data-close]").forEach(b => b.onclick = () => b.closest("dialog").close());
+
+function openAdd(text = "") {
+  $("#a-text").value = text; $("#a-link").value = ""; $("#a-msg").textContent = "";
+  $("#a-text").oninput(); $("#d-add").showModal(); $("#a-text").focus();
+}
+$("#b-add").onclick = $("#b-add2").onclick = () => openAdd();
+$("#a-text").oninput = () => $("#a-own").hidden = !$("#a-text").value.trim().startsWith("braid1:");
+document.addEventListener("paste", e => {
+  if (/INPUT|TEXTAREA/.test(e.target.tagName) || document.querySelector("dialog[open]")) return;
+  const t = e.clipboardData.getData("text").trim();
+  if (/^(https?:|braid1:)/.test(t)) openAdd(t);
+});
+$("#a-go").onclick = async e => {
+  e.preventDefault();
+  const b = $("#a-go");
+  b.disabled = true; b.textContent = "Checking…"; $("#a-msg").textContent = "";
+  try {
+    const r = await api("add", { text: $("#a-text").value, link: $("#a-link").value || null });
+    if (r.added.length) picked = r.added[0];
+    if (r.failed.length) {
+      $("#a-text").value = r.failed.map(f => f.link).join("\n");
+      $("#a-msg").textContent = r.failed.map(f => (r.failed.length > 1 ? f.link + "\n" : "") + say(f.error)).join("\n");
+    } else $("#d-add").close();
+  } catch (x) { $("#a-msg").textContent = say(x); }
+  b.disabled = false; b.textContent = "Add";
+};
+
+async function tickets() {
+  $("#h-msg").textContent = "";
+  try {
+    const n = Math.max(1, Math.min(15, +$("#h-n").value || 1));
+    const r = await api(`jobs/${picked}/tickets`, { helpers: n });
+    $("#h-list").replaceChildren(...r.tickets.map((t, i) => {
+      const d = document.createElement("div"), f = document.createElement("input"), b = document.createElement("button");
+      d.className = "ticket"; f.type = "text"; f.readOnly = true; f.value = t; f.setAttribute("aria-label", "Ticket for helper " + (i + 1));
+      f.onfocus = () => f.select();
+      b.type = "button"; b.textContent = n > 1 ? "Copy ticket " + (i + 1) : "Copy ticket";
+      b.onclick = async () => { try { await navigator.clipboard.writeText(t); } catch { f.select(); document.execCommand("copy"); } b.textContent = "Copied"; };
+      d.append(f, b);
+      return d;
+    }));
+  } catch (x) { $("#h-msg").textContent = say(x); }
+}
+$("#b-help").onclick = () => { $("#h-n").value = Math.max(1, (job()?.crew || 2) - 1); $("#h-list").replaceChildren(); $("#d-help").showModal(); tickets(); };
+$("#h-n").onchange = tickets;
+
+$("#b-remove").onclick = () => {
+  const j = job();
+  $("#r-text").textContent = j.done ? `${j.name} leaves the list. The finished file stays on your disk.` : `${j.name} leaves the list and stops downloading.`;
+  $("#r-opt").hidden = j.done; $("#r-del").checked = false; $("#r-msg").textContent = "";
+  $("#d-remove").showModal();
+};
+$("#r-go").onclick = async e => {
+  e.preventDefault();
+  try { await act("remove", { delete: $("#r-del").checked && !job().done }); $("#d-remove").close(); }
+  catch (x) { $("#r-msg").textContent = say(x); }
+};
+$("#meet").onsubmit = async e => {
+  e.preventDefault();
+  $("#m-msg").textContent = "";
+  try { await act("connect", { addr: $("#m-addr").value }); } catch (x) { $("#m-msg").textContent = say(x); }
+};
+
+document.querySelectorAll("nav button").forEach(b => b.onclick = async () => {
+  document.querySelectorAll("nav button").forEach(x => x.setAttribute("aria-selected", x === b));
+  $("#downloads").hidden = b.dataset.tab !== "downloads";
+  $("#settings").hidden = b.dataset.tab !== "settings";
+  draw();
+  if (b.dataset.tab === "settings") {
+    const f = $("#f-settings"), s = state.settings;
+    f.name.value = s.name; f.dir.value = s.dir; f.connections.value = s.connections;
+    f.elements.limit.value = +(s.limit * 8 / 1e6).toFixed(2);
+    $("#s-msg").textContent = $("#s-ok").textContent = "";
+    const nets = await api("networks").catch(() => []);
+    for (const ip of s.via) if (!nets.some(n => n.ip === ip)) nets.push({ name: "Not connected", ip });
+    $("#nets").replaceChildren(...nets.map(n => {
+      const l = document.createElement("label"), c = document.createElement("input");
+      l.className = "check"; c.type = "checkbox"; c.value = n.ip; c.checked = s.via.includes(n.ip);
+      l.append(c, `${n.name} (${n.ip})`);
+      return l;
+    }));
+  }
+});
+$("#f-settings").onsubmit = async e => {
+  e.preventDefault();
+  const f = e.target;
+  $("#s-msg").textContent = $("#s-ok").textContent = "";
+  try {
+    await api("settings", { name: f.elements.name.value, dir: f.dir.value, connections: +f.connections.value,
+      limit: Math.round((+f.elements.limit.value || 0) * 1e6 / 8), via: [...document.querySelectorAll("#nets input:checked")].map(c => c.value) });
+    $("#s-ok").textContent = "Saved";
+  } catch (x) { $("#s-msg").textContent = say(x); }
+};
+poll();
+</script>
+</body>
+</html>

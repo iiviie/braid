@@ -84,6 +84,7 @@ pub struct Job {
     last_busy: Mutex<Instant>,
     refusals: AtomicU32,
     dirty: AtomicBool,
+    saving: Mutex<()>,
     finishing: AtomicBool,
 }
 
@@ -126,6 +127,7 @@ impl Job {
             last_busy: Mutex::new(Instant::now()),
             refusals: 0.into(),
             dirty: true.into(),
+            saving: Mutex::new(()),
             finishing: false.into(),
         }
     }
@@ -159,6 +161,8 @@ impl Job {
     /// Save progress if it changed. The data is flushed first, so saved
     /// progress never claims a piece that a crash could have lost.
     pub fn save(&self, state: &Path) -> Result<()> {
+        // One at a time. A second caller waits, then saves only what is newer.
+        let _turn = self.saving.lock().unwrap();
         if self.gone.load(SeqCst) || !self.dirty.swap(false, SeqCst) {
             return Ok(());
         }
@@ -202,6 +206,14 @@ impl Job {
         }
         self.touch();
         self.run.send_modify(|r| *r = (on, r.1 + 1));
+        self.wake.notify_waiters();
+    }
+
+    /// Choose whether this machine ends up with the whole file.
+    pub fn keep_full(&self, on: bool) {
+        self.meta.lock().unwrap().want_full = on;
+        self.board.lock().unwrap().set_want_full(on);
+        self.touch();
         self.wake.notify_waiters();
     }
 

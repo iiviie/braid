@@ -20,14 +20,18 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::sync::{mpsc, watch};
-use tokio::task::JoinSet;
+use tokio::task::{JoinHandle, JoinSet};
 
 pub const PORT: u16 = 7718;
 const DATA_CONNS: usize = 4;
 /// Bytes requested ahead on each data connection.
 const AHEAD: u64 = 16 << 20;
 const CHUNK: usize = 1 << 20;
-const TICK: Duration = Duration::from_millis(100);
+/// How soon the other side hears about a new claim. Anything it downloads in
+/// the meantime may be a duplicate, so this is kept short.
+const TICK: Duration = Duration::from_millis(25);
+/// How often it hears about progress within existing claims.
+const PROGRESS: Duration = Duration::from_millis(250);
 const SILENCE: Duration = Duration::from_secs(8);
 
 const HELLO: u8 = 1;
@@ -202,6 +206,23 @@ pub async fn call(eng: Arc<Engine>, j: Arc<Job>, addr: SocketAddr) -> Result<()>
     session(eng, j, s, keys, slot, addr, true).await
 }
 
+/// Connect to an address the user typed, and report if that fails.
+pub async fn connect(eng: Arc<Engine>, j: Arc<Job>, addr: SocketAddr) -> Result<()> {
+    let before = j.sessions.lock().unwrap().len();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let k = j.clone();
+    tokio::spawn(async move { tx.send(call(eng, k, addr).await) });
+    let joined = async {
+        while j.sessions.lock().unwrap().len() <= before {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    tokio::select! {
+        r = rx => r?.with_context(|| format!("could not reach braid at {addr}")),
+        _ = joined => Ok(()),
+    }
+}
+
 async fn accept(eng: Arc<Engine>, mut s: TcpStream, addr: SocketAddr) -> Result<()> {
     s.set_nodelay(true)?;
     let h = wire::read_hello(&mut s).await?;
@@ -295,6 +316,7 @@ async fn session(
     let mut told: Vec<(u64, u64)> = vec![];
     let mut told_delivered = false;
     let mut last_out = Instant::now();
+    let mut last_spans = Instant::now();
     let mut last_in = Instant::now();
     let mut tick = tokio::time::interval(TICK);
     loop {
@@ -323,7 +345,9 @@ async fn session(
                     (b.spans(), b.complete())
                 };
                 let spans = if j.running() { spans } else { vec![] };
-                if spans != told || last_out.elapsed() > Duration::from_secs(2) {
+                let ends = |v: &[(u64, u64)]| v.iter().map(|s| s.1).collect::<Vec<_>>();
+                let moved = spans != told && last_spans.elapsed() > PROGRESS;
+                if ends(&spans) != ends(&told) || moved || last_out.elapsed() > Duration::from_secs(2) {
                     let mut m = vec![SPANS];
                     for (s, e) in &spans {
                         m.extend_from_slice(&s.to_le_bytes());
@@ -332,6 +356,7 @@ async fn session(
                     tx.send(&m).await?;
                     told = spans;
                     last_out = Instant::now();
+                    last_spans = last_out;
                 }
                 if complete && !told_delivered && j.meta.lock().unwrap().done {
                     tx.send(&[DELIVERED]).await?;
@@ -445,7 +470,7 @@ async fn data(j: Arc<Job>, sess: Arc<Session>, s: TcpStream, keys: Keys) -> Resu
     let mut closed = sess.closed.subscribe();
     let ahead = (AHEAD / j.meta.lock().unwrap().piece).clamp(2, 16) as usize;
     tokio::select! {
-        r = receive(&j, rx, &out_tx, &pending) => r,
+        r = receive(&j, sess.slot, rx, &out_tx, &pending) => r,
         r = transmit(&j, tx, out_rx) => r,
         r = request(&j, sess.slot, &out_tx, &pending, ahead) => r,
         _ = closed.wait_for(|c| *c) => Ok(()),
@@ -468,7 +493,7 @@ async fn request(
         }
         tokio::select! {
             _ = j.wake.notified() => {}
-            _ = tokio::time::sleep(TICK) => {}
+            _ = tokio::time::sleep(Duration::from_millis(100)) => {}
         }
     }
 }
@@ -521,10 +546,12 @@ async fn transmit(j: &Arc<Job>, mut tx: Tx<OwnedWriteHalf>, mut out: mpsc::Unbou
 
 async fn receive(
     j: &Arc<Job>,
+    slot: u8,
     mut rx: Rx<OwnedReadHalf>,
     out: &mpsc::UnboundedSender<Out>,
     pending: &Pending<'_>,
 ) -> Result<()> {
+    let mut busy: Option<JoinHandle<Result<(usize, Vec<u8>)>>> = None;
     loop {
         let f = rx.recv().await?;
         let index = |f: &[u8]| f.get(1..5).map(|b| u32::from_le_bytes(b.try_into().unwrap()));
@@ -542,46 +569,36 @@ async fn receive(
                     bail!("sent a piece we did not ask for");
                 }
                 let (origin, want) = (f[5], Hash::try_from(&f[6..38])?);
-                let got = take_piece(j, &mut rx.r, p).await?;
-                pending.1.lock().unwrap().remove(&p);
-                if got == want {
-                    j.piece_done(p, want, origin);
-                } else {
-                    j.board.lock().unwrap().reject_piece(p);
-                    bail!("a piece was damaged on the way");
+                let (at, end) = j.board.lock().unwrap().piece_range(p);
+                let mut buf = Vec::new();
+                if let Some(t) = busy.take() {
+                    let (q, spare) = t.await??;
+                    pending.1.lock().unwrap().remove(&q);
+                    buf = spare;
                 }
-                j.wake.notify_waiters();
+                buf.resize((end - at) as usize, 0);
+                for part in buf.chunks_mut(CHUNK) {
+                    tokio::time::timeout(SILENCE, rx.r.read_exact(part)).await??;
+                    j.lan_in.add(part.len() as u64);
+                }
+                // Check it before it touches the file, and meanwhile start
+                // receiving the next one.
+                let j = j.clone();
+                busy = Some(tokio::task::spawn_blocking(move || {
+                    if *blake3::hash(&buf).as_bytes() == want {
+                        j.file.write_at(&buf, at)?;
+                        j.piece_done(p, want, origin);
+                    } else {
+                        // Their copy is damaged, so get this piece elsewhere.
+                        j.board.lock().unwrap().peer_lost(slot, p);
+                    }
+                    j.wake.notify_waiters();
+                    Ok((p, buf))
+                }));
             }
             _ => bail!("unexpected message"),
         }
     }
-}
-
-/// Copy one piece from the network to disk, hashing it on the way.
-async fn take_piece(j: &Arc<Job>, r: &mut OwnedReadHalf, p: usize) -> Result<Hash> {
-    let (mut at, end) = j.board.lock().unwrap().piece_range(p);
-    let mut spare = Some((Vec::with_capacity(CHUNK), Box::new(blake3::Hasher::new())));
-    let mut busy: Option<tokio::task::JoinHandle<std::io::Result<(Vec<u8>, Box<blake3::Hasher>)>>> = None;
-    let mut buf: Vec<u8> = Vec::with_capacity(CHUNK);
-    while at < end {
-        buf.resize(CHUNK.min((end - at) as usize), 0);
-        tokio::time::timeout(SILENCE, r.read_exact(&mut buf)).await??;
-        j.lan_in.add(buf.len() as u64);
-        let (free, mut h) = match busy.take() {
-            Some(t) => t.await??,
-            None => spare.take().context("no buffer")?,
-        };
-        let full = std::mem::replace(&mut buf, free);
-        let (j, from) = (j.clone(), at);
-        at += full.len() as u64;
-        busy = Some(tokio::task::spawn_blocking(move || {
-            j.file.write_at(&full, from)?;
-            h.update(&full);
-            Ok((full, h))
-        }));
-    }
-    let (_, h) = busy.context("empty piece")?.await??;
-    Ok(*h.finalize().as_bytes())
 }
 
 /// Read an address typed by the user, with or without a port.
@@ -596,6 +613,10 @@ pub fn parse_addr(s: &str) -> Result<SocketAddr> {
 mod tests {
     use super::*;
     use crate::engine::tests::*;
+
+    /// Pause between 64 KiB blocks that makes 8 connections add up to about
+    /// 100 Mbps, a typical home connection.
+    const HOME: u64 = 40;
 
     struct Pair {
         _dir: tempfile::TempDir,
@@ -620,7 +641,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn parts_downloaded_apart_are_merged() {
-        let p = pair(Origin { data: noise(40_000_000), delay_ms: 10, ..Default::default() }).await;
+        let p = pair(Origin { data: noise(40_000_000), delay_ms: HOME, ..Default::default() }).await;
         let got = |j: &Job| j.board.lock().unwrap().have_bytes();
         until("both halves", 30, || got(&p.ja) + got(&p.jb) > 34_000_000).await;
         assert!(p.jb.board.lock().unwrap().has(38), "the helper should start from the back");
@@ -635,7 +656,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn connected_machines_do_not_repeat_work() {
-        let p = pair(Origin { data: noise(60_000_000), delay_ms: 10, ..Default::default() }).await;
+        let p = pair(Origin { data: noise(60_000_000), delay_ms: HOME, ..Default::default() }).await;
         // The lead calls the helper this time.
         let port = start(p.b.clone(), 0, false).await.unwrap();
         tokio::spawn(call(p.a.clone(), p.ja.clone(), ([127, 0, 0, 1], port).into()));
@@ -643,12 +664,13 @@ mod tests {
         assert!(content(&p.ja) == p.origin.data);
         let fetched = p.ja.net.total() + p.jb.net.total();
         let waste = fetched as f64 / 60_000_000.0 - 1.0;
+        println!("downloaded twice: {:.1}%", waste * 100.0);
         assert!(waste < 0.12, "{:.0}% was downloaded twice", waste * 100.0);
     }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_lost_connection_is_picked_up_again() {
-        let p = pair(Origin { data: noise(40_000_000), delay_ms: 10, ..Default::default() }).await;
+        let p = pair(Origin { data: noise(40_000_000), delay_ms: HOME, ..Default::default() }).await;
         for _ in 0..4 {
             let t = tokio::spawn(call(p.b.clone(), p.jb.clone(), p.addr));
             tokio::time::sleep(Duration::from_millis(250)).await;
@@ -671,10 +693,9 @@ mod tests {
         // Damage the helper's copy on disk after it was hashed.
         p.jb.file.write_at(&[0; 64], 18 * (1 << 20) + 500).unwrap();
         let t = tokio::spawn(call(p.b.clone(), p.jb.clone(), p.addr));
-        tokio::time::sleep(Duration::from_millis(1500)).await;
+        tokio::time::sleep(Duration::from_millis(1000)).await;
         assert!(!p.ja.board.lock().unwrap().has(18));
-        t.abort();
-        p.b.remove(&p.jb.id, true).unwrap();
+        assert!(!t.is_finished(), "one bad piece should not end the connection");
         p.ja.set_running(true);
         until("the lead to fetch it itself", 30, || done(&p.ja)).await;
         assert!(content(&p.ja) == p.origin.data);

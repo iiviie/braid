@@ -16,6 +16,7 @@ chacha20poly1305 = "0.10"
 clap = { version = "4", features = ["derive"] }
 fs4 = "1.1.1"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
+gethostname = "1.1.0"
 getrandom = "0.4"
 if-addrs = "0.16.0"
 percent-encoding = "2"

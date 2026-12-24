@@ -439,8 +439,8 @@ pub mod tests {
         let e = engine(dir.path(), "a");
         let j = e.add(&url).await.unwrap();
         until("some progress", 20, || j.board.lock().unwrap().have_count() > 5).await;
-        e.save_all();
         let kept = j.board.lock().unwrap().have_count();
+        e.save_all();
         j.remove(); // stop without deleting anything, like a crash
         drop(e);
         tokio::time::sleep(Duration::from_millis(200)).await;

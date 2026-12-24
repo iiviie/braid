@@ -147,6 +147,15 @@ impl Board {
         self.size - self.left.iter().sum::<u64>()
     }
 
+    /// Bytes on this machine by the slot that downloaded them.
+    pub fn shares(&self) -> Vec<(u8, u64)> {
+        let mut m = BTreeMap::new();
+        for p in (0..self.have.len()).filter(|&p| self.have[p]) {
+            *m.entry(self.origin[p]).or_insert(0) += self.piece_len(p);
+        }
+        m.into_iter().collect()
+    }
+
     /// Every piece is on this machine or on a machine we are connected to.
     pub fn crew_complete(&self) -> bool {
         (0..self.have.len()).all(|p| self.have[p] || self.live_peer_has(p))
@@ -410,22 +419,12 @@ impl Board {
         self.have_count += 1;
         self.have_bytes += e - s;
         self.free_take(s, e);
-        self.cut_spans(|q| q == p);
-    }
-
-    /// Forget a piece whose bytes turned out to be bad.
-    pub fn reject_piece(&mut self, p: usize) {
-        self.pulling[p] = false;
-        if !self.have[p] {
-            let (s, e) = self.piece_range(p);
-            self.left[p] = e - s;
-            self.free_add(s, e);
-        }
+        self.cut_spans(|q| q == p, true);
     }
 
     /// End local spans at the first piece matching `skip`, freeing the rest.
-    /// A piece that is already partly downloaded is only dropped if we have it.
-    fn cut_spans(&mut self, skip: impl Fn(usize) -> bool) {
+    /// `current` says whether that includes the piece being downloaded now.
+    fn cut_spans(&mut self, skip: impl Fn(usize) -> bool, current: bool) {
         let ids: Vec<u64> = self.spans.keys().copied().collect();
         for id in ids {
             let (pos, end) = self.spans[&id];
@@ -434,7 +433,7 @@ impl Board {
             }
             let first = (pos / self.piece) as usize;
             let last = ((end - 1) / self.piece) as usize;
-            let hit = (first..=last).find(|&p| skip(p) && (p > first || self.have[p]));
+            let hit = (first..=last).find(|&p| skip(p) && (p > first || current));
             if let Some(p) = hit {
                 let stop = self.piece_range(p).0.max(pos);
                 self.spans.insert(id, (pos, stop));
@@ -472,9 +471,17 @@ impl Board {
             }
             self.peer(slot).have[*p] = true;
         }
-        let theirs = self.peers[&slot].have.clone();
-        self.cut_spans(|p| theirs[p]);
+        // Copying from a connected machine beats finishing the download.
+        let v = self.peer(slot);
+        let (theirs, live) = (v.have.clone(), v.connected);
+        self.cut_spans(|p| theirs[p], live);
         Ok(())
+    }
+
+    /// Another machine turned out not to have a usable copy of a piece.
+    pub fn peer_lost(&mut self, slot: u8, p: usize) {
+        self.peer(slot).have[p] = false;
+        self.pulling[p] = false;
     }
 
     /// Record what another machine is downloading and settle any overlap.
@@ -777,21 +784,29 @@ mod tests {
     }
 
     #[test]
-    fn a_rejected_piece_is_downloaded_again() {
-        let mut b = Board::new(3 * MIB, MIB, 0, 1, true);
+    fn a_piece_the_other_machine_lost_is_downloaded() {
+        let mut b = Board::new(3 * MIB, MIB, 0, 2, true);
+        b.peer_joined(1);
+        b.peer_has(1, &[(0, h(0)), (1, h(1)), (2, h(2))]).unwrap();
+        assert!(b.pick(4).is_none(), "everything can be copied");
+        assert_eq!(b.pull(1), Some(0));
+        b.peer_lost(1, 0);
+        assert_eq!(b.pick(4).map(|s| (s.pos, s.end)), Some((0, MIB)));
+        assert_eq!(b.pull(1), Some(1));
+    }
+
+    #[test]
+    fn a_piece_in_progress_is_dropped_once_it_can_be_copied() {
+        let mut b = Board::new(4 * MIB, MIB, 0, 1, true);
         let s = b.pick(1).unwrap();
-        let (at, n) = b.reserve(s.id, MIB);
-        assert_eq!(b.wrote(at, n), vec![0]);
-        b.reject_piece(0);
+        let (at, n) = b.reserve(s.id, 1000);
+        b.wrote(at, n);
+        b.peer_joined(1);
+        b.peer_has(1, &[(0, h(0))]).unwrap();
         check(&b);
+        assert!(!b.span_open(s.id));
         b.close(s.id);
-        let mut spans = 0;
-        while let Some(s) = b.pick(1) {
-            while step(&mut b, &s, MIB) {}
-            spans += 1;
-            assert!(spans < 10);
-        }
-        assert!(b.complete());
+        assert_eq!(b.pull(1), Some(0));
     }
 
     #[test]
