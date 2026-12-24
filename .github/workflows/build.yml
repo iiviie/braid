@@ -9,52 +9,40 @@ permissions:
   contents: read
 
 jobs:
-  build:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { os: windows-latest, file: braid.exe, name: braid-windows-x64.exe }
-          - { os: macos-latest, file: braid, name: braid-macos-arm64 }
-          - { os: ubuntu-latest, file: braid, name: braid-linux-x64 }
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            target
-          key: ${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}
-      - run: cargo test --locked
-      - run: cargo build --release --locked
-      - run: mkdir out && cp target/release/${{ matrix.file }} out/${{ matrix.name }}
-        shell: bash
-      - name: Start the finished program
-        run: |
-          ./out/${{ matrix.name }} --no-open --dir smoke/files --data smoke/state &
-          for i in $(seq 1 20); do
-            curl -sf http://127.0.0.1:7717/api/state && exit 0
-            sleep 0.5
-          done
-          exit 1
-        shell: bash
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ${{ matrix.name }}
-          path: out/${{ matrix.name }}
+  windows:
+    uses: ./.github/workflows/build-one.yml
+    with: { os: windows-latest, file: braid.exe, name: braid-windows-x64.exe }
+  linux:
+    uses: ./.github/workflows/build-one.yml
+    with: { os: ubuntu-latest, file: braid, name: braid-linux-x64 }
+  mac:
+    uses: ./.github/workflows/build-one.yml
+    with: { os: macos-latest, file: braid, name: braid-macos-arm64 }
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [windows, linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v4
-        with:
-          path: out
-          merge-multiple: true
+        with: { name: braid-windows-x64.exe, path: out }
+      - uses: actions/download-artifact@v4
+        with: { name: braid-linux-x64, path: out }
       - run: gh release create "$GITHUB_REF_NAME" out/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  # Mac machines are often in short supply, so their file is added afterwards.
+  release-mac:
+    needs: [mac, release]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: braid-macos-arm64, path: out }
+      - run: gh release upload "$GITHUB_REF_NAME" out/* --repo "$GITHUB_REPOSITORY" --clobber
         env:
           GH_TOKEN: ${{ github.token }}

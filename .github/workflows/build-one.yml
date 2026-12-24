@@ -1,0 +1,40 @@
+name: build for one system
+on:
+  workflow_call:
+    inputs:
+      os: { required: true, type: string }
+      file: { required: true, type: string }
+      name: { required: true, type: string }
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ${{ inputs.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: ${{ inputs.os }}-${{ hashFiles('Cargo.lock') }}
+      - run: cargo test --locked
+      - run: cargo build --release --locked
+      - run: mkdir out && cp target/release/${{ inputs.file }} out/${{ inputs.name }}
+      - name: Start the finished program
+        run: |
+          ./out/${{ inputs.name }} --no-open --dir smoke/files --data smoke/state &
+          for i in $(seq 1 20); do
+            curl -sf http://127.0.0.1:7717/api/state && exit 0
+            sleep 0.5
+          done
+          exit 1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.name }}
+          path: out/${{ inputs.name }}
