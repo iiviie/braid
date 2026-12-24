@@ -64,11 +64,15 @@ class Lab:
             self.line(n, mbps)
 
     def line(self, net, mbps, delay=20):
-        """Set the speed of a line. 0 cuts it off."""
+        """Set the speed of a line. 0 cuts it off.
+
+        The limit is in packets and holds about 150 ms of traffic, like a
+        typical router. A larger one would add that much delay when busy.
+        """
         shape = f"rate {mbps}mbit delay {delay}ms" if mbps else "loss 100%"
         sh("docker", "exec", self.id("origin"), "sh", "-c",
            f"dev=$(ip -o -4 addr | grep '{self.nets[net]}\\.' | awk '{{print $2}}'); "
-           f"tc qdisc replace dev $dev root netem {shape} limit 2000")
+           f"tc qdisc replace dev $dev root netem {shape} limit {max(100, mbps * 13)}")
 
     def machine(self, name, net):
         box = self.id(name)
