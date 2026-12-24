@@ -162,7 +162,7 @@ async fn announce(eng: Arc<Engine>, port: u16) -> Result<()> {
 
 /// Call a machine we heard from, unless we are already in touch.
 fn meet(eng: &Arc<Engine>, j: &Arc<Job>, slot: u8, addr: SocketAddr) {
-    let busy = |j: &Job| j.sessions.lock().unwrap().iter().any(|s| s.slot == slot);
+    let busy = move |j: &Job| j.sessions.lock().unwrap().iter().any(|s| s.slot == slot);
     if busy(j) || !j.calling.lock().unwrap().insert(slot) {
         return;
     }

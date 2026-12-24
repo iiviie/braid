@@ -4,13 +4,14 @@ use crate::board::{Board, Hash, Span};
 use crate::disk::{self, DiskFile};
 use crate::engine::Engine;
 use crate::http;
+use crate::link::Session;
 use crate::rate::Meter;
 use crate::ticket::{crew_id, unhex};
 use anyhow::{Context, Result};
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 use reqwest::{Client, StatusCode, header::RANGE};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
@@ -74,6 +75,9 @@ pub struct Job {
     pub lan_out: Meter,
     pub error: Mutex<Option<String>>,
     pub peers: Mutex<BTreeMap<u8, PeerInfo>>,
+    pub sessions: Mutex<Vec<Arc<Session>>>,
+    /// Slots of machines we are trying to reach.
+    pub calling: Mutex<HashSet<u8>>,
     pub streaming: AtomicUsize,
     /// Connections the server tolerates, learned from its refusals.
     cap: AtomicUsize,
@@ -115,6 +119,8 @@ impl Job {
             lan_out: Meter::default(),
             error: Mutex::new(None),
             peers: Mutex::default(),
+            sessions: Mutex::default(),
+            calling: Mutex::default(),
             streaming: 0.into(),
             cap: usize::MAX.into(),
             last_busy: Mutex::new(Instant::now()),

@@ -263,7 +263,9 @@ async fn housekeeping(eng: Arc<Engine>) {
     for n in 0u64.. {
         tick.tick().await;
         for j in eng.jobs() {
-            [&j.net, &j.lan_in, &j.lan_out].map(|m| m.sample(dt));
+            for m in [&j.net, &j.lan_in, &j.lan_out] {
+                m.sample(dt);
+            }
         }
         if n % 6 == 0 && saving.as_ref().is_none_or(|h| h.is_finished()) {
             let e = eng.clone();
@@ -346,7 +348,7 @@ pub mod tests {
     }
 
     pub async fn origin(o: Origin) -> (Arc<Origin>, String) {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        crate::use_ring();
         let o = Arc::new(o);
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/file.bin", l.local_addr().unwrap());
