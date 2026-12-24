@@ -14,8 +14,8 @@ const MAX_SPAN: u64 = 64 * MIB;
 const MIN_SPAN: u64 = MIB;
 /// Below this, opening another request costs more than it saves.
 const MIN_STEAL: u64 = 256 * 1024;
-/// How long a connection should spend on one span when working in a crew.
-const CREW_SPAN_SECS: u64 = 8;
+/// How long a connection should spend on one span.
+const SPAN_SECS: u64 = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Span {
@@ -120,6 +120,7 @@ impl Board {
     pub fn origin_of(&self, p: usize) -> u8 {
         self.origin[p]
     }
+    #[cfg(test)]
     pub fn have_count(&self) -> usize {
         self.have_count
     }
@@ -291,12 +292,10 @@ impl Board {
     /// to do right now.
     pub fn pick(&mut self, workers: usize) -> Option<Span> {
         let free: u64 = self.free.iter().map(|(s, e)| e - s).sum();
-        let mut len = (free / (workers.max(1) as u64 * 2)).clamp(MIN_SPAN, MAX_SPAN);
         // Machines that cannot talk must keep their unfinished ranges close
         // together, or they leave gaps that the other side downloads again.
-        if self.crew > 1 {
-            len = len.min((self.pace * CREW_SPAN_SECS).max(MIN_SPAN));
-        }
+        // A helper can be added at any time, so this holds from the start.
+        let len = (free / (workers.max(1) as u64 * 2)).min(self.pace * SPAN_SECS).clamp(MIN_SPAN, MAX_SPAN);
 
         // A piece that an absent machine has is only worth downloading again
         // once nothing else is left, and only if we need the whole file.
@@ -717,6 +716,22 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_late_helper_still_splits_the_work() {
+        let mut rng = Rng(3);
+        let size = 400 * MIB;
+        let mut lead = Sim::new(size, MIB, 0, 1, 4 * MIB);
+        (0..20).for_each(|_| lead.tick(&mut rng));
+        lead.b.set_crew(2);
+        let mut sims = [lead, Sim::new(size, MIB, 1, 2, 4 * MIB)];
+        let mut ticks = 0;
+        while !union_complete(&sims) {
+            sims.iter_mut().for_each(|s| s.tick(&mut rng));
+            ticks += 1;
+        }
+        assert!(ticks <= 47, "{ticks} ticks, ideal 40");
     }
 
     #[test]

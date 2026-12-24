@@ -263,7 +263,7 @@ function draw() {
   }
   detail();
   const j = job();
-  $("#b-resume").disabled = !j || j.done || j.running;
+  $("#b-resume").disabled = !j || j.done || j.delivered || j.running;
   $("#b-pause").disabled = !j || j.done || !j.running;
   $("#b-help").disabled = !j || j.slot !== 0 || j.done;
   $("#b-show").disabled = $("#b-remove").disabled = !j;
