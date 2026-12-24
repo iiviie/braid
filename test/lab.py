@@ -197,6 +197,25 @@ def live(l):
     return {"seconds": secs, "copied": l.job("lead")["lanInTotal"] / 1e6, "downloaded": l.used("lead", "helper")}
 
 
+def both(l):
+    """One machine using two internet connections at once, no helper."""
+    l.network("home")
+    l.network("hotspot")
+    l.origin({"home": l.args.mbps, "hotspot": l.args.mbps})
+    l.machine("lead", "home")
+    l.move("lead", None, "hotspot")
+    s = json.loads(sh("docker", "exec", l.id("lead"), "wget", "-qO-", "http://127.0.0.1:7717/api/state"))["settings"]
+    nets = json.loads(sh("docker", "exec", l.id("lead"), "wget", "-qO-", "http://127.0.0.1:7717/api/networks"))
+    s["via"] = [n["ip"] for n in nets]
+    l.post("lead", "settings", s)
+    t = time.time()
+    l.add("lead")
+    l.finish()
+    secs = time.time() - t
+    l.verify()
+    return {"seconds": secs, "downloaded": l.used("lead")}
+
+
 def rough(l):
     """Mobile data that changes speed, drops out, and a crash on each side."""
     l.network("home")
@@ -232,7 +251,7 @@ def rough(l):
     return {"seconds": secs}
 
 
-SCENARIOS = {f.__name__: f for f in (alone, apart, live, rough)}
+SCENARIOS = {f.__name__: f for f in (alone, apart, live, both, rough)}
 
 
 def run(name, index, args, results):
@@ -277,7 +296,7 @@ def main():
             print(f"  {n:<8} FAILED")
             continue
         line = f"  {n:<8} {r['seconds']:6.1f} s"
-        if base and n in ("apart", "live"):
+        if base and n in ("apart", "live", "both"):
             line += f"   {base / r['seconds']:.2f}x as fast"
         if "merge" in r:
             line += f"   merge took {r['merge']:.1f} s"

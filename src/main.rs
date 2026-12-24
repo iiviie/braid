@@ -1,4 +1,6 @@
 mod api;
+#[cfg(test)]
+mod bench;
 mod board;
 mod disk;
 mod engine;
