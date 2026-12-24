@@ -5,7 +5,7 @@
 //! are written and hashed. Spans are byte ranges so that the last few pieces
 //! can still be shared between connections.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub type Hash = [u8; 32];
 
@@ -51,6 +51,8 @@ pub struct Board {
     left: Vec<u64>,
     free: BTreeMap<u64, u64>,
     spans: BTreeMap<u64, (u64, u64)>,
+    /// Spans whose connection has gone quiet.
+    stalled: HashSet<u64>,
     pulling: Vec<bool>,
     peers: HashMap<u8, PeerView>,
     have_count: usize,
@@ -86,6 +88,7 @@ impl Board {
             left: Vec::new(),
             free: BTreeMap::new(),
             spans: BTreeMap::new(),
+            stalled: HashSet::new(),
             pulling: vec![false; n],
             peers: HashMap::new(),
             have_count: 0,
@@ -139,8 +142,20 @@ impl Board {
     pub fn set_want_full(&mut self, v: bool) {
         self.want_full = v;
     }
+    /// Ranges being downloaded, leaving out those that have stalled.
     pub fn spans(&self) -> Vec<(u64, u64)> {
-        self.spans.values().copied().filter(|(p, e)| p < e).collect()
+        let live = |(id, _): &(&u64, _)| !self.stalled.contains(id);
+        self.spans.iter().filter(live).map(|(_, &s)| s).filter(|(p, e)| p < e).collect()
+    }
+
+    /// Note that a connection has gone quiet, or that it is back. Others may
+    /// take over a stalled span, here or on another machine.
+    pub fn set_stalled(&mut self, id: u64, stalled: bool) {
+        if stalled {
+            self.stalled.insert(id);
+        } else {
+            self.stalled.remove(&id);
+        }
     }
 
     /// Bytes written, including those in unfinished pieces.
@@ -325,6 +340,11 @@ impl Board {
     }
 
     fn steal_local(&mut self) -> Option<Span> {
+        let stuck = self.stalled.iter().find_map(|id| self.spans.get(id).filter(|(p, e)| p < e).map(|&(p, e)| (*id, p, e)));
+        if let Some((id, pos, end)) = stuck {
+            self.spans.insert(id, (pos, pos));
+            return Some(self.open(pos, end));
+        }
         let (&id, &(pos, end)) = self.spans.iter().max_by_key(|(_, (p, e))| e.saturating_sub(*p))?;
         if end.saturating_sub(pos) < 2 * MIN_STEAL {
             return None;
@@ -399,6 +419,7 @@ impl Board {
 
     /// Finish with a span. Bytes it did not reach become free again.
     pub fn close(&mut self, id: u64) {
+        self.stalled.remove(&id);
         if let Some((pos, end)) = self.spans.remove(&id) {
             self.give_back(pos, end);
         }
@@ -796,6 +817,21 @@ mod tests {
         let mut b = Board::new(4 * MIB, MIB, 0, 2, true);
         b.complete_piece(2, h(2), 0);
         assert_eq!(b.peer_has(1, &[(2, h(3))]), Err(2));
+    }
+
+    #[test]
+    fn a_stalled_connection_is_replaced() {
+        let mut b = Board::new(MIB, MIB, 0, 1, true);
+        let s = b.pick(2).unwrap();
+        while b.pick(2).is_some() {} // too small to split any further
+        b.reserve(s.id, 1000);
+        assert!(b.pick(2).is_none());
+        b.set_stalled(s.id, true);
+        let t = b.pick(2).unwrap();
+        assert_eq!(t.pos, 1000);
+        assert_eq!(b.reserve(s.id, 5000).1, 0, "the old connection must stop");
+        b.close(s.id);
+        check(&b);
     }
 
     #[test]

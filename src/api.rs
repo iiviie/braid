@@ -1,6 +1,7 @@
 //! The local web interface.
 
 use crate::engine::{Engine, Settings};
+use crate::http;
 use crate::job::Job;
 use crate::link;
 use crate::ticket::Ticket;
@@ -100,14 +101,8 @@ async fn state(State(e): Eng) -> Json<Value> {
     Json(json!({ "version": env!("CARGO_PKG_VERSION"), "settings": e.settings(), "jobs": jobs }))
 }
 
-async fn networks() -> Reply {
-    let all = if_addrs::get_if_addrs().map_err(anyhow::Error::from)?;
-    let list: Vec<Value> = all
-        .iter()
-        .filter(|i| i.ip().is_ipv4() && !i.is_loopback() && !i.is_link_local())
-        .map(|i| json!({ "name": i.name, "ip": i.ip() }))
-        .collect();
-    Ok(Json(json!(list)))
+async fn networks() -> Json<Value> {
+    Json(http::networks().into_iter().map(|(name, ip)| json!({ "name": name, "ip": ip })).collect())
 }
 
 #[derive(Deserialize)]

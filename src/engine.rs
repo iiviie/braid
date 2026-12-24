@@ -22,9 +22,9 @@ pub struct Settings {
     pub connections: u16,
     /// Bytes per second. 0 means no limit.
     pub limit: u64,
-    /// Addresses of the network connections to download through. Empty means
-    /// the system default. With several, all of them are used at once.
-    pub via: Vec<IpAddr>,
+    /// Names of the network connections to download through. Empty means the
+    /// system default. With several, all of them are used at once.
+    pub via: Vec<String>,
 }
 
 impl Default for Settings {
@@ -52,7 +52,7 @@ impl Engine {
         std::fs::create_dir_all(&settings.dir)
             .with_context(|| format!("could not open the download folder {}", settings.dir.display()))?;
         let eng = Arc::new(Engine {
-            clients: Mutex::new(make_clients(&settings.via).or_else(|_| make_clients(&[]))?),
+            clients: Mutex::new(make_clients(&settings.via)?),
             limit: Limiter::new(settings.limit),
             settings: Mutex::new(settings),
             data,
@@ -110,11 +110,29 @@ impl Engine {
         Ok(())
     }
 
+    /// Start over with fresh connections if the old ones cannot work anymore.
+    /// They do not always fail by themselves when a network disappears.
+    fn network_changed(&self, old: &[(String, IpAddr)], new: &[(String, IpAddr)]) {
+        let lost = old.iter().any(|n| !new.contains(n));
+        let via = self.settings().via;
+        if !lost && via.is_empty() {
+            return;
+        }
+        if let Ok(c) = make_clients(&via) {
+            *self.clients.lock().unwrap() = c;
+            self.jobs().iter().for_each(|j| j.restart());
+        }
+    }
+
+    fn client(&self) -> Result<Client> {
+        self.clients().into_iter().next().context("none of the connections chosen in Settings is available")
+    }
+
     /// Add a link. If the same file is already in the list, the link replaces
     /// the old one and the download carries on.
     pub async fn add(self: &Arc<Self>, url: &str) -> Result<Arc<Job>> {
         let url = url.trim();
-        let p = http::probe(&self.clients()[0], url).await?;
+        let p = http::probe(&self.client()?, url).await?;
         let print = hex(&p.print);
         if let Some(j) = self.jobs().into_iter().find(|j| j.meta.lock().unwrap().print == print) {
             self.relink(&j, url);
@@ -155,7 +173,7 @@ impl Engine {
     pub async fn join(self: &Arc<Self>, ticket: &str, link: Option<&str>) -> Result<Arc<Job>> {
         let t = Ticket::decode(ticket)?;
         let url = link.map(str::trim).filter(|l| !l.is_empty()).unwrap_or(&t.url).to_string();
-        let p = http::probe(&self.clients()[0], &url).await?;
+        let p = http::probe(&self.client()?, &url).await?;
         if hex(&p.print) != t.print || p.size != t.size {
             bail!("this link points to a different file than the one in the ticket");
         }
@@ -248,11 +266,12 @@ fn part_path(dir: &Path, name: &str) -> PathBuf {
     disk::unused(&dir.join(format!("{name}.part")))
 }
 
-fn make_clients(via: &[IpAddr]) -> Result<Vec<Client>> {
+/// One client per chosen connection that is available right now.
+fn make_clients(via: &[String]) -> Result<Vec<Client>> {
     if via.is_empty() {
         return Ok(vec![http::client(None)?]);
     }
-    via.iter().map(|&ip| http::client(Some(ip))).collect()
+    http::networks().iter().filter(|(name, _)| via.contains(name)).map(|n| http::client(Some(n))).collect()
 }
 
 async fn housekeeping(eng: Arc<Engine>) {
@@ -260,11 +279,19 @@ async fn housekeeping(eng: Arc<Engine>) {
     let mut tick = tokio::time::interval(dt);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut saving: Option<tokio::task::JoinHandle<()>> = None;
+    let mut nets = http::networks();
     for n in 0u64.. {
         tick.tick().await;
         for j in eng.jobs() {
             for m in [&j.net, &j.lan_in, &j.lan_out] {
                 m.sample(dt);
+            }
+        }
+        if n % 2 == 0 {
+            let now = http::networks();
+            if now != nets {
+                eng.network_changed(&nets, &now);
+                nets = now;
             }
         }
         if n % 6 == 0 && saving.as_ref().is_none_or(|h| h.is_finished()) {

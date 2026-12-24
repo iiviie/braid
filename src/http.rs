@@ -10,23 +10,28 @@ use std::time::Duration;
 
 const EDGE: u64 = 64 * 1024;
 
+/// Network connections with an IPv4 address, as (name, address).
+pub fn networks() -> Vec<(String, IpAddr)> {
+    let usable = |i: &if_addrs::Interface| i.ip().is_ipv4() && !i.is_loopback() && !i.is_link_local();
+    if_addrs::get_if_addrs().unwrap_or_default().into_iter().filter(usable).map(|i| (i.name.clone(), i.ip())).collect()
+}
+
 /// A client that sends its traffic through one network connection, or through
 /// the system default when `via` is `None`.
-pub fn client(via: Option<IpAddr>) -> Result<Client> {
+pub fn client(via: Option<&(String, IpAddr)>) -> Result<Client> {
     let mut b = Client::builder()
         .user_agent(concat!("braid/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(Duration::from_secs(10))
         .read_timeout(Duration::from_secs(20))
         .tcp_nodelay(true)
         .pool_idle_timeout(Duration::from_secs(30));
-    if let Some(ip) = via {
+    if let Some((_name, ip)) = via {
         // Windows picks the network card from the source address. Unix systems
         // follow the routing table regardless, so name the card as well.
-        b = b.local_address(ip);
+        b = b.local_address(*ip);
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
-            let name = if_addrs::get_if_addrs()?.into_iter().find(|i| i.ip() == ip).map(|i| i.name);
-            b = b.interface(&name.context("that network connection is no longer available")?);
+            b = b.interface(_name);
         }
     }
     Ok(b.build()?)

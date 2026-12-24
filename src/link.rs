@@ -122,7 +122,7 @@ async fn announce(eng: Arc<Engine>, port: u16) -> Result<()> {
         p.push(reply as u8);
         p
     };
-    let mut tick = tokio::time::interval(Duration::from_secs(2));
+    let mut tick = tokio::time::interval(Duration::from_secs(1));
     let mut buf = [0u8; 64];
     loop {
         tokio::select! {

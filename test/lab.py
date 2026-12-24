@@ -206,7 +206,7 @@ def both(l):
     l.move("lead", None, "hotspot")
     s = json.loads(sh("docker", "exec", l.id("lead"), "wget", "-qO-", "http://127.0.0.1:7717/api/state"))["settings"]
     nets = json.loads(sh("docker", "exec", l.id("lead"), "wget", "-qO-", "http://127.0.0.1:7717/api/networks"))
-    s["via"] = [n["ip"] for n in nets]
+    s["via"] = [n["name"] for n in nets]
     l.post("lead", "settings", s)
     t = time.time()
     l.add("lead")

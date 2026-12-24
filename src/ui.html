@@ -455,10 +455,10 @@ document.querySelectorAll("nav button").forEach(b => b.onclick = async () => {
     f.elements.limit.value = +(s.limit * 8 / 1e6).toFixed(2);
     $("#s-msg").textContent = $("#s-ok").textContent = "";
     const nets = await api("networks").catch(() => []);
-    for (const ip of s.via) if (!nets.some(n => n.ip === ip)) nets.push({ name: "Not connected", ip });
+    for (const name of s.via) if (!nets.some(n => n.name === name)) nets.push({ name, ip: "not connected" });
     $("#nets").replaceChildren(...nets.map(n => {
       const l = document.createElement("label"), c = document.createElement("input");
-      l.className = "check"; c.type = "checkbox"; c.value = n.ip; c.checked = s.via.includes(n.ip);
+      l.className = "check"; c.type = "checkbox"; c.value = n.name; c.checked = s.via.includes(n.name);
       l.append(c, `${n.name} (${n.ip})`);
       return l;
     }));

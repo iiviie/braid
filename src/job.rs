@@ -23,6 +23,10 @@ use tokio::task::{JoinHandle, JoinSet};
 const BUF: usize = 512 * 1024;
 /// Refusals in a row, across all connections, before a link counts as dead.
 const MAX_REFUSALS: u32 = 5;
+/// A connection silent for this long may be replaced by another one.
+const QUIET: Duration = Duration::from_secs(2);
+/// It is dropped after this many times that.
+const GIVE_UP: u32 = 5;
 
 #[derive(Serialize, Deserialize, Clone)]
 pub struct Meta {
@@ -306,6 +310,12 @@ impl Job {
             let now = *run.borrow_and_update();
             if now.0 && !self.board.lock().unwrap().complete() {
                 let clients = eng.clients();
+                if clients.is_empty() {
+                    *self.error.lock().unwrap() =
+                        Some("Waiting: none of the connections chosen in Settings is available.".into());
+                    let _ = run.changed().await;
+                    continue;
+                }
                 let n = eng.settings().connections as usize * clients.len();
                 self.cap.store(n, SeqCst);
                 let mut set = JoinSet::new();
@@ -397,6 +407,17 @@ impl Job {
         self.cap.fetch_min(self.streaming.load(SeqCst).max(1), SeqCst);
     }
 
+    /// Called each time a connection has been silent for another `QUIET`.
+    fn gone_quiet(&self, span: u64, times: &mut u32) -> Result<(), Fail> {
+        *times += 1;
+        if *times >= GIVE_UP {
+            return Err(Fail::Net(anyhow::anyhow!("the connection went silent")));
+        }
+        self.board.lock().unwrap().set_stalled(span, true);
+        self.wake.notify_waiters();
+        Ok(())
+    }
+
     async fn fetch(
         self: &Arc<Self>,
         eng: &Engine,
@@ -409,9 +430,14 @@ impl Job {
             (m.url.clone(), m.size)
         };
         let req = client.get(url).header(RANGE, format!("bytes={}-{}", span.pos, span.end - 1)).send();
-        let mut resp = tokio::select! {
-            r = req => r.map_err(|e| Fail::Net(http::plain(e)))?,
-            _ = run.changed() => return Err(Fail::Stop),
+        tokio::pin!(req);
+        let mut quiet = 0;
+        let mut resp = loop {
+            tokio::select! {
+                r = &mut req => break r.map_err(|e| Fail::Net(http::plain(e)))?,
+                _ = run.changed() => return Err(Fail::Stop),
+                _ = tokio::time::sleep(QUIET) => self.gone_quiet(span.id, &mut quiet)?,
+            }
         };
         match resp.status() {
             StatusCode::PARTIAL_CONTENT => {}
@@ -433,7 +459,19 @@ impl Job {
             let c = tokio::select! {
                 c = resp.chunk() => c,
                 _ = run.changed() => break Err(Fail::Stop),
+                _ = tokio::time::sleep(QUIET) => {
+                    // Save what we have before someone takes over the rest.
+                    out.flush().await?;
+                    if let Err(e) = self.gone_quiet(span.id, &mut quiet) {
+                        break Err(e);
+                    }
+                    continue;
+                }
             };
+            if quiet > 0 {
+                quiet = 0;
+                self.board.lock().unwrap().set_stalled(span.id, false);
+            }
             match c {
                 Ok(Some(c)) => {
                     self.net.add(c.len() as u64);
